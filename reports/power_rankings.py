@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -24,6 +25,7 @@ load_dotenv()
 
 from clients.fantrax_client import FantraxClient
 from utils.discord_formatter import BLANK, COLOR_BLUE, POWER_RANKINGS_AVATAR_URL, SPACER
+from utils.stats import parse_period_end
 
 LEAGUE_ID = os.environ.get("FANTRAX_LEAGUE_ID", "uo0es7lom23shg6b")
 
@@ -132,26 +134,44 @@ def run_power_rankings(
     """Shared entry point for CLI and Cloud Functions.
 
     By default only posts when the latest completed period is in POST_PERIODS
-    (weeks 4, 8, 12, 16, 20). Pass force=True to post regardless of period.
+    (weeks 4, 8, 12, 16, 20) and that period ended within the last 7 days, so
+    each qualifying week posts exactly once (the first Friday after it ends)
+    and scheduled runs go quiet during playoffs and the offseason. Pass
+    force=True to post regardless of period.
     Returns a short status string for logging.
     """
     client = FantraxClient(league_id)
 
     schedule = client.schedule()
     total_periods = len(schedule)
+    today = datetime.now().date()
     latest = None
     for p in schedule:
         if not p["matchups"]:
             continue
         m = p["matchups"][0]
-        if m["away_wins"] + m["away_losses"] + m["away_ties"] > 0:
-            latest = p
+        if m["away_wins"] + m["away_losses"] + m["away_ties"] == 0:
+            continue
+        end = parse_period_end(p["date_range"])
+        if end and end.date() >= today:
+            continue  # period still in progress
+        latest = p
     period_num = latest["period_num"] if latest else None
 
     if not force and period_num not in POST_PERIODS:
         msg = f"Skipping: latest completed period is {period_num}, not in {sorted(POST_PERIODS)}"
         print(msg, file=sys.stderr)
         return msg
+
+    # Week 20 stays "latest" through playoffs and the offseason (playoff
+    # periods parse with no matchups), so without a freshness check the final
+    # post would repeat every scheduled run.
+    if not force and latest:
+        end = parse_period_end(latest["date_range"])
+        if end and (today - end.date()).days > 7:
+            msg = f"Skipping: period {period_num} ended {end.date().isoformat()}, over a week ago"
+            print(msg, file=sys.stderr)
+            return msg
 
     print(f"Fetching season stats for league {league_id}...", file=sys.stderr)
     ss = client.season_stats()

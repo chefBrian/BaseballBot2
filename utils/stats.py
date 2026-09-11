@@ -49,7 +49,7 @@ def compute_weekly_stats(client: FantraxClient, period_num: int | None = None) -
     }
 
 
-def _parse_period_end(date_range: str) -> datetime | None:
+def parse_period_end(date_range: str) -> datetime | None:
     """Parse the end date from a period date range string.
 
     e.g. "(Mon Jun 16, 2025 - Sun Jun 22, 2025)" -> datetime(2025, 6, 22)
@@ -70,9 +70,16 @@ def _latest_completed(schedule: list[dict]) -> dict | None:
             continue
         m = p["matchups"][0]
         if m["away_wins"] + m["away_losses"] + m["away_ties"] > 0:
-            end_date = _parse_period_end(p["date_range"])
+            end_date = parse_period_end(p["date_range"])
             if end_date and end_date.date() < today:
                 latest = p
+    # The final regular-season week stays "latest" through playoffs and the
+    # offseason (playoff periods parse with no matchups); only report a period
+    # that ended within the last week so scheduled runs go quiet after that.
+    if latest:
+        end_date = parse_period_end(latest["date_range"])
+        if end_date and (today - end_date.date()).days > 7:
+            return None
     return latest
 
 
